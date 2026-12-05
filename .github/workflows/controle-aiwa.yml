@@ -1,0 +1,63 @@
+# Testa e compila o Controle Aiwa (controle remoto Android para TV Aiwa com Android TV/Google TV).
+name: Controle Aiwa
+
+on:
+  push:
+    paths:
+      - 'controle-aiwa/**'
+      - '.github/workflows/controle-aiwa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: controle-aiwa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Chave de assinatura
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/app.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KS"
+            PASS="$KEYSTORE_PASSWORD"
+          else
+            # Sem a secret: chave temporária (para atualizar, desinstale a versão anterior).
+            PASS="tmp$(openssl rand -hex 12)"
+            keytool -genkeypair -keystore "$KS" -alias contasadois -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=Controle Aiwa"
+            echo "::warning::APK assinado com chave temporária."
+          fi
+          echo "::add-mask::$PASS"
+          echo "ANDROID_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+
+      - name: Testes, lint e APK
+        working-directory: controle-aiwa/android
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Conferir APK
+        run: |
+          mkdir out
+          cp controle-aiwa/android/app/build/outputs/apk/release/app-release.apk out/controle-aiwa.apk
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: controle-aiwa-android
+          path: out/
