@@ -1,7 +1,15 @@
 package com.controleaiwa.app;
 
 import android.app.Activity;
+import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.widget.ArrayAdapter;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -33,18 +41,24 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.controleaiwa.tv.HidKeys;
 import com.controleaiwa.tv.Keys;
 import com.controleaiwa.tv.PairingSession;
 import com.controleaiwa.tv.RemoteSession;
 import com.controleaiwa.tv.VirtualTv;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * O controle remoto. Sem TV pareada, os botões comandam a TV simulada (a tela no alto mostra o
  * que aconteceria); com a TV conectada, vão para a TV de verdade.
  */
-public final class MainActivity extends Activity implements TvController.Ui {
+public final class MainActivity extends Activity implements TvController.Ui, BluetoothRemote.Listener {
+    private static final int REQ_BT_PERMISSIONS = 1;
+    private static final int REQ_BT_ENABLE = 2;
+    private static final int REQ_BT_VISIBLE = 3;
+
     /** Apps com botão próprio no controle: nome, cor e endereço que a TV abre. */
     static final String[][] APPS = {
             {"Netflix", "#E50914", "https://www.netflix.com/title"},
@@ -71,6 +85,12 @@ public final class MainActivity extends Activity implements TvController.Ui {
     private boolean realMuted;
     private Boolean realPower;
     private AlertDialog dialog;
+    private BluetoothRemote bt;
+    private Button btButton;
+    private AlertDialog btPicker;
+    private ArrayAdapter<String> btAdapter;
+    private final List<BluetoothDevice> btDevices = new ArrayList<>();
+    private boolean btWantsSearch;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,6 +99,11 @@ public final class MainActivity extends Activity implements TvController.Ui {
         controller = new TvController(this);
         controller.attach(this);
         controller.autoConnect();
+        if (Build.VERSION.SDK_INT >= 28) {
+            bt = new BluetoothRemote(this, this);
+            // já pareado por Bluetooth antes: reconecta sozinho (se o Bluetooth está ligado e há permissão)
+            if (bt.savedTv() != null && bt.enabled() && hasBtPermissions()) bt.start(false);
+        }
     }
 
     @Override
@@ -92,6 +117,7 @@ public final class MainActivity extends Activity implements TvController.Ui {
         handler.removeCallbacksAndMessages(null);
         if (dialog != null) dialog.dismiss();
         if (controller != null) controller.close();
+        if (bt != null) bt.close();
         super.onDestroy();
     }
 
@@ -133,25 +159,40 @@ public final class MainActivity extends Activity implements TvController.Ui {
         status.addView(busy, new LinearLayout.LayoutParams(dp(20), dp(20)));
         page.addView(status, marginTop(LinearLayout.LayoutParams.MATCH_PARENT, 12));
 
+        btButton = new Button(this);
+        btButton.setText("Parear por Bluetooth");
+        btButton.setAllCaps(false);
+        btButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        btButton.setTypeface(Typeface.DEFAULT_BOLD);
+        btButton.setTextColor(Color.WHITE);
+        btButton.setBackground(keyBackground(color(R.color.accent), dp(26)));
+        btButton.setContentDescription("Parear por Bluetooth");
+        btButton.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            startBluetoothPairing();
+        });
+        LinearLayout.LayoutParams bbp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        bbp.topMargin = dp(10);
+        page.addView(btButton, bbp);
+
         pairButton = new Button(this);
-        pairButton.setText("Parear com a TV");
+        pairButton.setText("Parear pelo Wi-Fi");
         pairButton.setAllCaps(false);
-        pairButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        pairButton.setTypeface(Typeface.DEFAULT_BOLD);
+        pairButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         pairButton.setTextColor(Color.WHITE);
-        pairButton.setBackground(keyBackground(color(R.color.accent), dp(26)));
-        pairButton.setContentDescription("Parear com a TV");
+        pairButton.setBackground(keyBackground(color(R.color.key), dp(22)));
+        pairButton.setContentDescription("Parear com a TV pelo Wi-Fi");
         pairButton.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             controller.pairButton(false);
         });
-        LinearLayout.LayoutParams pbp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        pbp.topMargin = dp(10);
+        LinearLayout.LayoutParams pbp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        pbp.topMargin = dp(8);
         page.addView(pairButton, pbp);
 
         page.addView(buildRemote(), marginTop(LinearLayout.LayoutParams.MATCH_PARENT, 16));
 
-        TextView note = text("App independente, não oficial da Aiwa. Funciona com TVs Aiwa com Android TV ou Google TV no mesmo Wi-Fi do celular.", 12, color(R.color.muted_text));
+        TextView note = text("App independente, não oficial da Aiwa. Funciona com TVs Aiwa com Android TV ou Google TV, por Bluetooth (Android 9 ou mais novo) ou pelo Wi-Fi.", 12, color(R.color.muted_text));
         note.setGravity(Gravity.CENTER);
         page.addView(note, marginTop(LinearLayout.LayoutParams.MATCH_PARENT, 16));
         return scroll;
@@ -330,7 +371,9 @@ public final class MainActivity extends Activity implements TvController.Ui {
         b.setMinHeight(dp(44));
         b.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            if (controller.isConnected()) {
+            if (btConnected() && !controller.isConnected()) {
+                toast("Pelo Bluetooth os apps não abrem direto: use Início e escolha " + name + " na TV. (Pelo Wi-Fi o botão abre o app.)");
+            } else if (controller.isConnected()) {
                 controller.launchApp(link);
                 showLast("Abrindo " + name);
             } else {
@@ -430,6 +473,16 @@ public final class MainActivity extends Activity implements TvController.Ui {
     }
 
     private void press(int key) {
+        if (btConnected()) {
+            if (bt.send(key)) {
+                showLast(Keys.label(key));
+                return;
+            }
+            if (HidKeys.of(key) == null && !controller.isConnected()) {
+                toast("A tecla " + Keys.label(key) + " não existe no controle Bluetooth.");
+                return;
+            }
+        }
         if (controller.isConnected()) {
             controller.press(key, RemoteSession.DIRECTION_SHORT);
             showLast(Keys.label(key));
@@ -456,9 +509,10 @@ public final class MainActivity extends Activity implements TvController.Ui {
     }
 
     private void renderScreen() {
-        if (controller != null && controller.isConnected()) {
-            screenTitle.setText(controller.tvName());
-            screenBadge.setText("CONECTADA");
+        boolean viaBt = btConnected();
+        if (viaBt || (controller != null && controller.isConnected())) {
+            screenTitle.setText(viaBt && !controller.isConnected() ? bt.savedName() : controller.tvName());
+            screenBadge.setText(viaBt ? "BLUETOOTH" : "WI-FI");
             screenBadge.setBackground(round(color(R.color.ok_green), dp(8)));
             StringBuilder sb = new StringBuilder();
             if (realPower != null) sb.append(realPower ? "Ligada" : "Em espera");
@@ -511,8 +565,9 @@ public final class MainActivity extends Activity implements TvController.Ui {
             pairButton.setVisibility(View.GONE);
         } else {
             pairButton.setVisibility(View.VISIBLE);
-            pairButton.setText(working ? "Aguarde…" : controller != null && controller.hasPairedTv() && state == TvController.State.DISCONNECTED ? "Reconectar à TV" : "Parear com a TV");
+            pairButton.setText(working ? "Aguarde…" : controller != null && controller.hasPairedTv() && state == TvController.State.DISCONNECTED ? "Reconectar pelo Wi-Fi" : "Parear pelo Wi-Fi");
         }
+        if (btConnected()) statusText.setText("Conectado por Bluetooth a " + bt.savedName() + (state == TvController.State.CONNECTED ? " (e pelo Wi-Fi)" : ""));
         if (state != TvController.State.CONNECTED) {
             realPower = null;
             realVolume = -1;
@@ -636,7 +691,8 @@ public final class MainActivity extends Activity implements TvController.Ui {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "Parear com outra TV");
+        menu.getMenu().add(0, 1, 0, "Parear com outra TV pelo Wi-Fi");
+        if (bt != null && bt.savedTv() != null) menu.getMenu().add(0, 4, 3, "Esquecer a TV do Bluetooth");
         if (controller.hasPairedTv()) menu.getMenu().add(0, 2, 1, "Esquecer a TV pareada");
         menu.getMenu().add(0, 3, 2, "Como funciona");
         menu.setOnMenuItemClickListener(item -> {
@@ -644,6 +700,10 @@ public final class MainActivity extends Activity implements TvController.Ui {
                 case 1: controller.pairButton(true); return true;
                 case 2: controller.forget(); return true;
                 case 3: showHelp(); return true;
+                case 4:
+                    bt.forget();
+                    onBluetoothState(BluetoothRemote.State.READY, "TV do Bluetooth esquecida.");
+                    return true;
                 default: return false;
             }
         });
@@ -653,14 +713,161 @@ public final class MainActivity extends Activity implements TvController.Ui {
     private void showHelp() {
         dialog = new AlertDialog.Builder(this, R.style.Dialog)
                 .setTitle("Como funciona")
-                .setMessage("1. Ligue a TV Aiwa e deixe o celular no mesmo Wi-Fi dela.\n\n"
-                        + "2. Toque em “Parear com a TV”. O app procura a TV sozinho e pede o pareamento.\n\n"
-                        + "3. A TV mostra um código de 6 caracteres: digite no celular. Pronto, o celular vira o controle.\n\n"
-                        + "Da próxima vez o app conecta sozinho. Funciona com as TVs Aiwa com Android TV ou Google TV "
-                        + "(as Smart TVs Aiwa de 43\"). Sem a TV, os botões comandam a TV simulada no alto da tela.\n\n"
-                        + "Se o app não achar a TV: na TV, abra Configurações › Rede e Internet, veja o endereço IP e digite no app.")
+                .setMessage("POR BLUETOOTH (não precisa do controle original nem de Wi-Fi)\n"
+                        + "1. Ligue a TV e toque em “Parear por Bluetooth”. Aceite as permissões e deixe o celular visível.\n"
+                        + "2. Escolha a sua TV na lista. Se a TV pedir confirmação, aceite.\n"
+                        + "3. Se a TV não aparecer na lista: ela só fica visível na tela de procurar controles "
+                        + "(por exemplo ao ligar sem nenhum controle pareado, ou em Configurações › Controles e acessórios › "
+                        + "Adicionar acessório). Com o app aberto nessa hora, a TV acha o celular como um controle.\n\n"
+                        + "PELO WI-FI\n"
+                        + "1. Deixe o celular no mesmo Wi-Fi da TV e toque em “Parear pelo Wi-Fi”.\n"
+                        + "2. A TV mostra um código de 6 caracteres: digite no celular. Os botões de apps (Netflix...) "
+                        + "só abrem o app direto por aqui.\n\n"
+                        + "Das próximas vezes o app reconecta sozinho. Sem TV, os botões comandam a TV simulada no alto da tela.")
                 .setPositiveButton("Entendi", null)
                 .show();
+    }
+
+    // --- Bluetooth ------------------------------------------------------------------------------
+
+    private boolean btConnected() {
+        return bt != null && bt.isConnected();
+    }
+
+    private String[] btPermissions() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return new String[] {Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE};
+        }
+        return new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
+    }
+
+    private boolean hasBtPermissions() {
+        for (String p : btPermissions()) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
+        return true;
+    }
+
+    /** O botão “Parear por Bluetooth”: permissões -> Bluetooth ligado -> celular visível -> lista de TVs. */
+    @SuppressLint("MissingPermission")
+    private void startBluetoothPairing() {
+        if (Build.VERSION.SDK_INT < 28 || bt == null) {
+            dialog = new AlertDialog.Builder(this, R.style.Dialog)
+                    .setTitle("Bluetooth indisponível")
+                    .setMessage("O controle por Bluetooth precisa do Android 9 ou mais novo. Neste celular, use “Parear pelo Wi-Fi”.")
+                    .setPositiveButton("Entendi", null)
+                    .show();
+            return;
+        }
+        if (!bt.available()) {
+            toast("Este celular não tem Bluetooth.");
+            return;
+        }
+        if (!hasBtPermissions()) {
+            requestPermissions(btPermissions(), REQ_BT_PERMISSIONS);
+            return;
+        }
+        if (!bt.enabled()) {
+            try {
+                startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BT_ENABLE);
+            } catch (RuntimeException e) {
+                toast("Ligue o Bluetooth do celular e toque de novo.");
+            }
+            return;
+        }
+        // visível por 5 minutos: assim a TV, na tela de procurar controles, também acha o celular
+        try {
+            startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300), REQ_BT_VISIBLE);
+        } catch (RuntimeException e) {
+            searchBluetooth();
+        }
+    }
+
+    private void searchBluetooth() {
+        btWantsSearch = true;
+        bt.start(true);
+        showBtPicker();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_BT_PERMISSIONS) return;
+        if (hasBtPermissions()) startBluetoothPairing();
+        else toast("Sem a permissão de Bluetooth o celular não consegue ser o controle. Dá para liberar em Ajustes › Apps › Controle Aiwa.");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_BT_ENABLE) {
+            if (bt != null && bt.enabled()) startBluetoothPairing();
+            else toast("O Bluetooth continua desligado.");
+        } else if (requestCode == REQ_BT_VISIBLE) {
+            // mesmo recusando ficar visível, dá para procurar a TV daqui
+            searchBluetooth();
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void showBtPicker() {
+        if (btPicker != null && btPicker.isShowing()) return;
+        btAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+        LinearLayout box = vertical();
+        TextView hint = text("Procurando… A TV aparece aqui quando está visível. Se não aparecer, abra na TV a tela de "
+                + "procurar controles (ou ligue a TV sem controle pareado) com este app aberto: ela acha o celular sozinha.", 13, color(R.color.muted_text));
+        hint.setPadding(dp(24), dp(4), dp(24), dp(8));
+        box.addView(hint);
+        android.widget.ListView list = new android.widget.ListView(this);
+        list.setAdapter(btAdapter);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < btDevices.size()) bt.connectTo(btDevices.get(position));
+        });
+        box.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+        btPicker = new AlertDialog.Builder(this, R.style.Dialog)
+                .setTitle("Escolha a sua TV")
+                .setView(box)
+                .setNegativeButton("Fechar", null)
+                .setOnDismissListener(d -> {
+                    btWantsSearch = false;
+                    if (bt != null && !bt.isConnected()) bt.stopSearching();
+                })
+                .create();
+        btPicker.show();
+        onDevicesFound(new ArrayList<>(btDevices));
+    }
+
+    @Override
+    public void onBluetoothState(BluetoothRemote.State state, String text) {
+        statusText.setText(text);
+        boolean working = state == BluetoothRemote.State.REGISTERING || state == BluetoothRemote.State.PAIRING;
+        busy.setVisibility(working ? View.VISIBLE : View.GONE);
+        int dot = state == BluetoothRemote.State.CONNECTED ? color(R.color.ok_green) : working ? color(R.color.accent) : color(R.color.muted_text);
+        statusDot.setBackground(round(dot, dp(5)));
+        if (state == BluetoothRemote.State.CONNECTED) {
+            lastKey = "";
+            btButton.setVisibility(View.GONE);
+            if (btPicker != null) btPicker.dismiss();
+            toast(text);
+        } else {
+            btButton.setVisibility(View.VISIBLE);
+            btButton.setText(working ? "Aguarde…" : "Parear por Bluetooth");
+        }
+        btButton.setEnabled(!working);
+        renderScreen();
+    }
+
+    @SuppressLint("MissingPermission")
+    @Override
+    public void onDevicesFound(List<BluetoothDevice> devices) {
+        btDevices.clear();
+        btDevices.addAll(devices);
+        if (btAdapter == null) return;
+        btAdapter.clear();
+        for (BluetoothDevice d : devices) {
+            String name = BluetoothRemote.nameOf(d);
+            boolean bonded = d.getBondState() == BluetoothDevice.BOND_BONDED;
+            btAdapter.add(name + (BluetoothRemote.looksLikeTv(d) ? "  📺" : "") + (bonded ? "  (já pareado)" : ""));
+        }
+        btAdapter.notifyDataSetChanged();
     }
 
     // --- utilidades de tela ---------------------------------------------------------------------

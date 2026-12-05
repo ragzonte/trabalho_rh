@@ -27,9 +27,12 @@ public class MainActivityTest {
         MainActivity a = ac.get();
         View root = a.findViewById(android.R.id.content);
 
-        View pair = find(root, "Parear com a TV");
-        assertNotNull("botão de parear", pair);
-        assertEquals(View.VISIBLE, pair.getVisibility());
+        View bluetooth = find(root, "Parear por Bluetooth");
+        assertNotNull("botão de parear por Bluetooth", bluetooth);
+        assertEquals(View.VISIBLE, bluetooth.getVisibility());
+        View wifi = find(root, "Parear com a TV pelo Wi-Fi");
+        assertNotNull("botão de parear pelo Wi-Fi", wifi);
+        assertEquals(View.VISIBLE, wifi.getVisibility());
         assertNotNull(find(root, "Liga/desliga"));
         assertNotNull(find(root, "Abrir Netflix"));
         assertNotNull(find(root, "Volume mais"));

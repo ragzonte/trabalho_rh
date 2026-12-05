@@ -152,6 +152,6 @@ do Wi-Fi**. Tudo sobre ele está em [`wifi-raio-x/README.md`](wifi-raio-x/README
 ## Outro app neste repositório: 📺 Controle Aiwa
 
 Na pasta [`controle-aiwa/`](controle-aiwa/) mora um terceiro app Android: um **controle remoto
-para a TV Aiwa 43"** (Android TV / Google TV). Um botão, **"Parear com a TV"**, acha a TV na
-rede Wi-Fi e faz o pareamento; depois o celular vira o controle. Tudo sobre ele está em
+para a TV Aiwa 43"** (Android TV / Google TV), por **Bluetooth** (o celular vira um controle
+Bluetooth, sem precisar do controle original) ou pelo **Wi-Fi**. Tudo sobre ele está em
 [`controle-aiwa/README.md`](controle-aiwa/README.md).
